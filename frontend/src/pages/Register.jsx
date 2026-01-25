@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { ArrowRight, BookOpen, User, Lock, Mail, Users } from 'lucide-react';
+import { ArrowRight, BookOpen, User, Lock, Mail, Award } from 'lucide-react';
 import './Login.css';
-
+import { register } from '../services/apiService';
 import Snackbar from '../components/Snackbar';
 
 const Register = () => {
@@ -12,7 +12,8 @@ const Register = () => {
         name: '',
         email: '',
         password: '',
-        role: 'student'
+        role: 'student',
+        qualification: ''
     });
     const [success, setSuccess] = useState('');
     const [snackbar, setSnackbar] = useState({ open: false, message: '', type: 'info' });
@@ -21,40 +22,39 @@ const Register = () => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
     };
 
-    const handleRegister = (e) => {
+    const handleRegister = async (e) => {
         e.preventDefault();
-        const users = JSON.parse(localStorage.getItem('registeredUsers') || '[]');
 
-        // Check if email already exists
-        if (users.find(u => u.email === formData.email)) {
-            setSnackbar({ open: true, message: 'Email already registered', type: 'error' });
-            return;
-        }
+        try {
+            await register(
+                formData.name,
+                formData.email,
+                formData.password,
+                formData.role,
+                formData.qualification
+            );
 
-        const newUser = {
-            ...formData,
-            status: formData.role === 'teacher' ? 'pending' : 'active',
-            id: Date.now()
-        };
+            setSuccess(formData.role === 'teacher'
+                ? 'Registration successful! Please wait for Admin approval.'
+                : 'Registration successful! You can now login.');
 
-        users.push(newUser);
-        localStorage.setItem('registeredUsers', JSON.stringify(users));
+            setSnackbar({
+                open: true,
+                message: formData.role === 'teacher' ? 'Registration successful! Please wait for approval.' : 'Registration successful!',
+                type: 'success'
+            });
 
-        setSuccess(formData.role === 'teacher'
-            ? 'Registration successful! Please wait for Admin approval.'
-            : 'Registration successful! You can now login.');
-
-        setSnackbar({
-            open: true,
-            message: formData.role === 'teacher' ? 'Registration successful! Please wait for approval.' : 'Registration successful!',
-            type: 'success'
-        });
-
-        setTimeout(() => {
-            if (formData.role === 'student') {
+            setTimeout(() => {
                 navigate('/login');
-            }
-        }, 2000);
+            }, 2000);
+
+        } catch (error) {
+            setSnackbar({
+                open: true,
+                message: error.response?.data?.message || 'Registration failed. Please try again.',
+                type: 'error'
+            });
+        }
     };
 
     return (
@@ -137,6 +137,24 @@ const Register = () => {
                                     >Teacher</button>
                                 </div>
                             </div>
+
+                            {formData.role === 'teacher' && (
+                                <div className="form-group">
+                                    <label>Qualification <span style={{ color: 'red' }}>*</span></label>
+                                    <div style={{ position: 'relative' }}>
+                                        <Award size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#999' }} />
+                                        <input
+                                            name="qualification"
+                                            type="text"
+                                            placeholder="Enter your highest qualification"
+                                            className="input-field"
+                                            style={{ paddingLeft: '2.5rem' }}
+                                            onChange={handleChange}
+                                            required
+                                        />
+                                    </div>
+                                </div>
+                            )}
 
                             <button type="submit" className="btn btn-primary login-btn">
                                 Register <ArrowRight size={20} />

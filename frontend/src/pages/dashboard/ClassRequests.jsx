@@ -1,40 +1,100 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Check, X, User, UserCheck, GraduationCap } from 'lucide-react';
-import {
-    getPendingClassRequests,
-    getPendingEnrollments,
-    updateClassRequest,
-    updateEnrollment,
-    getClasses
-} from '../../utils/db';
+import { getClasses, updateEnrollmentStatus, updateTeacherStatus } from '../../services/apiService';
 
 const ClassRequests = () => {
     const [teacherRequests, setTeacherRequests] = useState([]);
     const [studentEnrollments, setStudentEnrollments] = useState([]);
-    const [activeTab, setActiveTab] = useState('teachers');
+    const [activeTab, setActiveTab] = useState('students'); // Default to students as that's the priority
 
     useEffect(() => {
         loadRequests();
     }, []);
 
-    const loadRequests = () => {
-        const pendingTeachers = getPendingClassRequests();
-        const pendingStudents = getPendingEnrollments();
-        setTeacherRequests(pendingTeachers);
-        setStudentEnrollments(pendingStudents);
+    const loadRequests = async () => {
+        try {
+            const response = await getClasses();
+            const classes = response.data;
+            const pendingStudents = [];
+            const pendingTeachers = [];
+
+            classes.forEach(cls => {
+                // Process Student Enrollments
+                if (cls.students && Array.isArray(cls.students)) {
+                    cls.students.forEach(student => {
+                        // Check if student_classes exists and has status 'pending'
+                        const joinData = student.student_classes || student.student_class || student.enrolledClasses;
+
+                        if (joinData && joinData.status === 'pending') {
+                            pendingStudents.push({
+                                id: `enr-${cls.id}-${student.id}`,
+                                studentId: student.id,
+                                studentName: student.name,
+                                classId: cls.id,
+                                className: cls.name,
+                                enrolledAt: joinData.createdAt || new Date(),
+                                status: 'pending'
+                            });
+                        }
+                    });
+                }
+
+                // Process Teacher Requests
+                if (cls.teachers && Array.isArray(cls.teachers)) {
+                    cls.teachers.forEach(teacher => {
+                        // Check if teacher_classes exists and has status 'pending'
+                        const joinData = teacher.teacher_classes || teacher.teacher_class || teacher.teachingClasses;
+
+                        if (joinData && joinData.status === 'pending') {
+                            pendingTeachers.push({
+                                id: `req-${cls.id}-${teacher.id}`,
+                                teacherId: teacher.id,
+                                teacherName: teacher.name,
+                                classId: cls.id,
+                                className: cls.name,
+                                requestedAt: joinData.createdAt || new Date(),
+                                status: 'pending'
+                            });
+                        }
+                    });
+                }
+            });
+
+            setStudentEnrollments(pendingStudents);
+            setTeacherRequests(pendingTeachers);
+        } catch (error) {
+            console.error("Failed to load requests", error);
+        }
     };
 
-    const handleTeacherAction = (requestId, action) => {
-        const status = action === 'approve' ? 'approved' : 'rejected';
-        updateClassRequest(requestId, status);
-        loadRequests();
+    const handleTeacherAction = async (requestId, action) => {
+        // Find request to get IDs
+        const request = teacherRequests.find(r => r.id === requestId);
+        if (!request) return;
+
+        const status = action === 'approve' ? 'active' : 'rejected';
+
+        try {
+            await updateTeacherStatus(request.classId, request.teacherId, status);
+            loadRequests();
+        } catch (error) {
+            console.error("Failed to update teacher request", error);
+        }
     };
 
-    const handleStudentAction = (enrollmentId, action) => {
-        const status = action === 'approve' ? 'approved' : 'rejected';
-        updateEnrollment(enrollmentId, status);
-        loadRequests();
+    const handleStudentAction = async (enrollmentId, action) => {
+        const enrollment = studentEnrollments.find(e => e.id === enrollmentId);
+        if (!enrollment) return;
+
+        const status = action === 'approve' ? 'active' : 'rejected';
+
+        try {
+            await updateEnrollmentStatus(enrollment.classId, enrollment.studentId, status);
+            loadRequests();
+        } catch (error) {
+            console.error("Failed to update enrollment", error);
+        }
     };
 
     return (

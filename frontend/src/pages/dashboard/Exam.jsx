@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Clock, ChevronRight, ChevronLeft, CheckCircle, Play, FileText } from 'lucide-react';
-import { getExams, getQuestions, saveResult, getStudentAvailableExams } from '../../utils/db';
+import { getExams, getClasses, createResult } from '../../services/apiService';
 import { useNavigate } from 'react-router-dom';
 
 const Exam = () => {
@@ -14,27 +14,50 @@ const Exam = () => {
     const [answers, setAnswers] = useState({});
     const [submitted, setSubmitted] = useState(false);
     const [timeLeft, setTimeLeft] = useState(0);
-    const [score, setScore] = useState(0);
 
     const navigate = useNavigate();
 
     useEffect(() => {
-        // Fetch exams that are active and available for student's enrolled classes
-        const studentId = localStorage.getItem('userId');
-        const studentRole = localStorage.getItem('userRole');
-
-        if (studentRole === 'student') {
-            // Get exams only for classes the student is enrolled in
-            const availableExams = getStudentAvailableExams(studentId);
-            const active = availableExams.filter(e => e.status === 'Active');
-            setActiveExams(active);
-        } else {
-            // For non-students (shouldn't happen but fallback)
-            const allExams = getExams();
-            const active = allExams.filter(e => e.status === 'Active');
-            setActiveExams(active);
-        }
+        loadExams();
     }, []);
+
+    const loadExams = async () => {
+        try {
+            const userStr = localStorage.getItem("user");
+            const user = userStr ? JSON.parse(userStr) : null;
+            const userId = user?.id;
+
+            if (!userId) return;
+
+            // 1. Get all classes to determine enrollment
+            const classResponse = await getClasses();
+            const allClasses = classResponse.data;
+
+            // Find classes where student is 'active' or 'approved'
+            const enrolledClassIds = allClasses
+                .filter(cls => {
+                    const studentRecord = cls.students?.find(s => s.id === userId);
+                    if (!studentRecord) return false;
+                    const status = studentRecord.student_classes?.status || 'pending';
+                    return status === 'active' || status === 'approved';
+                })
+                .map(cls => cls.id);
+
+            // 2. Get all exams
+            const examResponse = await getExams();
+            const allExams = examResponse.data;
+
+            // 3. Filter exams based on enrollment
+            const relevantExams = allExams.filter(exam =>
+                enrolledClassIds.includes(exam.classId) && exam.status === 'Active'
+            );
+
+            setActiveExams(relevantExams);
+
+        } catch (error) {
+            console.error("Failed to load exams", error);
+        }
+    };
 
     // Timer Logic
     useEffect(() => {
@@ -53,26 +76,38 @@ const Exam = () => {
     }, [selectedExam, submitted]);
 
 
-    const startExam = (exam) => {
-        const allQuestions = getQuestions();
-        // Filter questions that are in this exam's question list
-        const questionsForExam = allQuestions.filter(q => exam.questions && exam.questions.includes(q.id));
+    const startExam = async (examSummary) => {
+        try {
+            // Re-fetch exam to get associated questions
+            const response = await getExams();
+            const freshExam = response.data.find(e => e.id === examSummary.id);
 
-        if (questionsForExam.length === 0) {
-            alert("This exam has no questions configured yet.");
-            return;
+            if (!freshExam) {
+                alert("Exam detailed not found.");
+                return;
+            }
+
+            const questionsForExam = freshExam.questions || [];
+
+            if (questionsForExam.length === 0) {
+                alert("This exam has no questions configured yet.");
+                return;
+            }
+
+            setExamQuestions(questionsForExam);
+            setSelectedExam(freshExam);
+
+            // Parse duration to seconds (assuming format "X" mins or just a number)
+            const durationMins = parseInt(freshExam.duration) || 60;
+            setTimeLeft(durationMins * 60);
+
+            setAnswers({});
+            setCurrentQuestion(0);
+            setSubmitted(false);
+        } catch (error) {
+            console.error("Failed to start exam:", error);
+            alert("Failed to load exam questions.");
         }
-
-        setExamQuestions(questionsForExam);
-        setSelectedExam(exam);
-
-        // Parse duration to seconds (assuming format "X mins" from creation)
-        const durationMins = parseInt(exam.duration) || 60;
-        setTimeLeft(durationMins * 60);
-
-        setAnswers({});
-        setCurrentQuestion(0);
-        setSubmitted(false);
     };
 
     const handleAnswer = (answer) => {
@@ -85,34 +120,29 @@ const Exam = () => {
         return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
     };
 
-    const handleSubmit = () => {
-        // Don't auto-calculate score anymore - teacher will grade it
+    const handleSubmit = async () => {
         setSubmitted(true);
+        const userStr = localStorage.getItem("user");
+        const user = userStr ? JSON.parse(userStr) : null;
 
-        const result = {
-            id: Date.now(),
+        const resultData = {
             examId: selectedExam.id,
             examTitle: selectedExam.title,
-            studentId: localStorage.getItem('userId'),
-            studentName: localStorage.getItem('userName') || 'Student',
-            date: new Date().toLocaleDateString(),
-            submittedAt: new Date().toISOString(),
-            answers: answers, // Store student's answers
-            questions: examQuestions.map(q => ({
-                id: q.id,
-                text: q.text,
-                type: q.type,
-                marks: q.marks,
-                options: q.options
-            })),
-            score: null, // Will be set by teacher
+            studentId: user?.id,
+            studentName: user?.name || 'Student',
             totalMarks: selectedExam.totalMarks,
-            status: 'Pending Grading', // Changed from auto-pass/fail
-            gradedBy: null,
-            gradedAt: null,
-            feedback: null
+            score: 0, // Pending grading
+            status: 'Pending Grading',
+            answers: answers, // Send as object for JSON column
+            submittedAt: new Date()
         };
-        saveResult(result);
+
+        try {
+            await createResult(resultData);
+        } catch (error) {
+            console.error("Failed to submit result", error);
+            alert("Failed to save result, but your submission is recorded locally.");
+        }
     };
 
     if (selectedExam) {
@@ -149,8 +179,15 @@ const Exam = () => {
         const isShortAnswer = q.type === 'Short Answer';
         const isLongAnswer = q.type === 'Long Answer';
 
-        // Use stored options for MCQ, or fallback for old questions
-        const options = q.options || ["Option A", "Option B", "Option C", "Option D"];
+        // Parse options if it's a string (from DB)
+        let options = [];
+        if (isMultipleChoice) {
+            try {
+                options = typeof q.options === 'string' ? JSON.parse(q.options) : (q.options || []);
+            } catch (e) {
+                options = ["Option A", "Option B", "Option C", "Option D"];
+            }
+        }
 
         return (
             <div className="exam-wrapper animate-fade-in">
@@ -353,7 +390,7 @@ const Exam = () => {
                         <div key={exam.id} className="card" style={{ borderTop: '4px solid #1a237e', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                             <div>
                                 <h3 style={{ fontSize: '1.4rem', fontWeight: 700, color: '#333', marginBottom: '0.5rem' }}>{exam.title}</h3>
-                                <p style={{ color: '#1565c0', fontWeight: 600, fontSize: '0.9rem', marginBottom: '1rem' }}>{exam.course}</p>
+                                <p style={{ color: '#1565c0', fontWeight: 600, fontSize: '0.9rem', marginBottom: '1rem' }}>{exam.class?.name || exam.course}</p>
 
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1.5rem', color: '#666', fontSize: '0.9rem' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>

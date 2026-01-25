@@ -1,46 +1,92 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, Mail, MoreHorizontal, GraduationCap, CheckCircle, XCircle, UserPlus } from 'lucide-react';
-import { getStudents, updateUser, deleteUser } from '../../utils/db';
-import { useDataSync } from '../../utils/useCrossTabSync';
+import { getUsers, updateUser, deleteUser, getResults } from '../../services/apiService';
 
 const Students = () => {
     const [students, setStudents] = useState([]);
     const [activeMenu, setActiveMenu] = useState(null); // ID of student whose menu is open
+    const [menuPos, setMenuPos] = useState({ top: 0, left: 0 });
+    const menuRef = useRef(null);
 
-    const refreshStudents = () => {
-        setStudents(getStudents());
+    const refreshStudents = async () => {
+        try {
+            const [usersRes, resultsRes] = await Promise.all([
+                getUsers('student'),
+                getResults()
+            ]);
+
+            const fetchedStudents = usersRes.data;
+            const allResults = resultsRes.data;
+
+            // Calculate progress for each student
+            const studentsWithProgress = fetchedStudents.map(student => {
+                const studentResults = allResults.filter(r => r.studentId === student.id && r.totalMarks > 0);
+
+                let progress = 0;
+                if (studentResults.length > 0) {
+                    const totalPercentage = studentResults.reduce((sum, r) => {
+                        // Use score if graded, otherwise 0 if pending? Or ignore pending?
+                        // Usually progress reflects performance so let's count only graded ones or treat pending as 0?
+                        // Let's treat pending as 0 for now to encourage grading, or filter them out.
+                        // Better: Filter for status not 'Pending Grading' if we want accurate grade AVG.
+                        // If we want "Completion", that's different. User asked for "Progress" which usually aligns with "Grade".
+                        // Let's calculate Average Grade of GRADED exams.
+                        const score = r.score || 0;
+                        return sum + ((score / r.totalMarks) * 100);
+                    }, 0);
+                    progress = totalPercentage / studentResults.length;
+                }
+
+                return { ...student, progress: progress.toFixed(0) };
+            });
+
+            setStudents(studentsWithProgress);
+        } catch (error) {
+            console.error("Failed to fetch data", error);
+        }
     };
 
     useEffect(() => {
         refreshStudents();
     }, []);
 
-    // Listen for changes from other tabs
-    useDataSync(refreshStudents);
-
     // Close menu when clicking outside
     useEffect(() => {
         const handleClickOutside = (event) => {
-            if (activeMenu && !event.target.closest('.action-menu-container')) {
-                setActiveMenu(null);
+            if (activeMenu) {
+                const isClickInsideMenu = menuRef.current && menuRef.current.contains(event.target);
+                const isClickInsideButton = event.target.closest('.action-menu-container');
+
+                if (!isClickInsideMenu && !isClickInsideButton) {
+                    setActiveMenu(null);
+                }
             }
         };
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, [activeMenu]);
 
-    const handleToggleStatus = (student) => {
-        const newStatus = student.status === 'active' ? 'inactive' : 'active';
-        const updatedStudent = { ...student, status: newStatus };
-        updateUser(updatedStudent);
-        setStudents(getStudents()); // Refresh list
+    const handleToggleStatus = async (student) => {
+        try {
+            const newStatus = student.status === 'active' ? 'inactive' : 'active';
+            const updatedStudent = { ...student, status: newStatus };
+            await updateUser(student.id, updatedStudent);
+            refreshStudents();
+        } catch (error) {
+            console.error("Failed to update status", error);
+        }
         setActiveMenu(null);
     };
 
-    const handleDelete = (id) => {
+    const handleDelete = async (id) => {
         if (window.confirm("Are you sure you want to remove this student? This action cannot be undone.")) {
-            deleteUser(id);
-            setStudents(getStudents()); // Refresh list
+            try {
+                await deleteUser(id);
+                refreshStudents();
+            } catch (error) {
+                console.error("Failed to remove student", error);
+            }
         }
         setActiveMenu(null);
     };
@@ -56,7 +102,20 @@ const Students = () => {
         <div className="animate-fade-in" style={{ minHeight: '80vh' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
                 <div>
-                    <h2 style={{ fontSize: '1.8rem', fontWeight: 700, color: '#1a237e', marginBottom: '0.5rem' }}>Students</h2>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                        <h2 style={{ fontSize: '1.8rem', fontWeight: 700, color: '#1a237e', marginBottom: '0.5rem' }}>Students</h2>
+                        <span style={{
+                            background: '#e3f2fd',
+                            color: '#1565c0',
+                            padding: '0.25rem 0.75rem',
+                            borderRadius: '1rem',
+                            fontSize: '0.9rem',
+                            fontWeight: '600',
+                            marginTop: '-4px'
+                        }}>
+                            {students.length} Total
+                        </span>
+                    </div>
                     <p style={{ color: '#757575' }}>Manage enrolled students and view their progress.</p>
                 </div>
                 <div className="input-field" style={{ width: '300px', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -129,73 +188,35 @@ const Students = () => {
                                             <div style={{ width: '100%', maxWidth: '150px' }}>
                                                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '0.25rem' }}>
                                                     <span>AVG Grade</span>
-                                                    <span style={{ fontWeight: 600 }}>0%</span>
+                                                    <span style={{ fontWeight: 600 }}>{student.progress || 0}%</span>
                                                 </div>
                                                 <div style={{ width: '100%', height: '6px', background: '#f0f0f0', borderRadius: '3px', overflow: 'hidden' }}>
-                                                    <div style={{ width: '0%', height: '100%', background: '#4caf50', borderRadius: '3px' }}></div>
+                                                    <div style={{ width: `${student.progress || 0}%`, height: '100%', background: (student.progress || 0) >= 40 ? '#4caf50' : '#ff9800', borderRadius: '3px' }}></div>
                                                 </div>
                                             </div>
                                         </td>
-                                        <td style={{ padding: '1rem 1.5rem', textAlign: 'right', position: 'relative' }} className="action-menu-container">
+                                        <td style={{ padding: '1rem 1.5rem', textAlign: 'right' }} className="action-menu-container">
                                             <button
-                                                onClick={() => setActiveMenu(activeMenu === student.id ? null : student.id)}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    // Close if clicking same button
+                                                    if (activeMenu === student.id) {
+                                                        setActiveMenu(null);
+                                                        return;
+                                                    }
+
+                                                    const rect = e.currentTarget.getBoundingClientRect();
+                                                    setMenuPos({
+                                                        top: rect.bottom + window.scrollY + 5,
+                                                        left: rect.right - 160 + window.scrollX // Align right edge, width 160px
+                                                    });
+                                                    setActiveMenu(student.id);
+                                                }}
                                                 style={{ color: '#999', padding: '0.5rem', borderRadius: '50%', cursor: 'pointer', border: 'none', background: 'transparent' }}
                                                 className="hover:bg-gray-100 hover:text-gray-700"
                                             >
                                                 <MoreHorizontal size={20} />
                                             </button>
-
-                                            {activeMenu === student.id && (
-                                                <div className="animate-fade-in" style={{
-                                                    position: 'absolute',
-                                                    right: '1.5rem',
-                                                    top: '3.5rem',
-                                                    background: 'white',
-                                                    borderRadius: '0.5rem',
-                                                    boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-                                                    border: '1px solid #f0f0f0',
-                                                    zIndex: 10,
-                                                    width: '160px',
-                                                    textAlign: 'left',
-                                                    overflow: 'hidden'
-                                                }}>
-                                                    <button
-                                                        onClick={() => handleToggleStatus(student)}
-                                                        style={{
-                                                            display: 'block',
-                                                            width: '100%',
-                                                            padding: '0.75rem 1rem',
-                                                            textAlign: 'left',
-                                                            background: 'none',
-                                                            border: 'none',
-                                                            borderBottom: '1px solid #f9f9f9',
-                                                            cursor: 'pointer',
-                                                            color: student.status === 'active' ? '#d32f2f' : '#388e3c',
-                                                            fontSize: '0.9rem'
-                                                        }}
-                                                        className="hover:bg-gray-50"
-                                                    >
-                                                        {student.status === 'active' ? 'Deactivate' : 'Activate'}
-                                                    </button>
-                                                    <button
-                                                        onClick={() => handleDelete(student.id)}
-                                                        style={{
-                                                            display: 'block',
-                                                            width: '100%',
-                                                            padding: '0.75rem 1rem',
-                                                            textAlign: 'left',
-                                                            background: 'none',
-                                                            border: 'none',
-                                                            cursor: 'pointer',
-                                                            color: '#d32f2f',
-                                                            fontSize: '0.9rem'
-                                                        }}
-                                                        className="hover:bg-gray-50"
-                                                    >
-                                                        Remove Student
-                                                    </button>
-                                                </div>
-                                            )}
                                         </td>
                                     </tr>
                                 ))
@@ -209,6 +230,71 @@ const Students = () => {
                         </tbody>
                     </table>
                 </div>
+            )}
+            {/* Portal Menu */}
+            {activeMenu && (
+                (() => {
+                    const activeStudent = students.find(s => s.id === activeMenu);
+                    if (!activeStudent) return null;
+
+                    return createPortal(
+                        <div
+                            ref={menuRef}
+                            className="animate-fade-in"
+                            style={{
+                                position: 'absolute',
+                                top: menuPos.top,
+                                left: menuPos.left,
+                                background: 'white',
+                                borderRadius: '0.5rem',
+                                boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+                                border: '1px solid #f0f0f0',
+                                zIndex: 9999,
+                                width: '160px',
+                                textAlign: 'left',
+                                overflow: 'hidden'
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <button
+                                onClick={() => handleToggleStatus(activeStudent)}
+                                style={{
+                                    display: 'block',
+                                    width: '100%',
+                                    padding: '0.75rem 1rem',
+                                    textAlign: 'left',
+                                    background: 'none',
+                                    border: 'none',
+                                    borderBottom: '1px solid #f9f9f9',
+                                    cursor: 'pointer',
+                                    color: activeStudent.status === 'active' ? '#d32f2f' : '#388e3c',
+                                    fontSize: '0.9rem'
+                                }}
+                                className="hover:bg-gray-50"
+                            >
+                                {activeStudent.status === 'active' ? 'Deactivate' : 'Activate'}
+                            </button>
+                            <button
+                                onClick={() => handleDelete(activeStudent.id)}
+                                style={{
+                                    display: 'block',
+                                    width: '100%',
+                                    padding: '0.75rem 1rem',
+                                    textAlign: 'left',
+                                    background: 'none',
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    color: '#d32f2f',
+                                    fontSize: '0.9rem'
+                                }}
+                                className="hover:bg-gray-50"
+                            >
+                                Remove Student
+                            </button>
+                        </div>,
+                        document.body
+                    );
+                })()
             )}
         </div>
     );

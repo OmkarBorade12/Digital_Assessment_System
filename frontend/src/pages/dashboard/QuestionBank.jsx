@@ -1,28 +1,46 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Search, Filter, Edit2, Trash2, X, FileQuestion } from 'lucide-react';
-import { getQuestions, saveQuestion, deleteQuestion, getClasses } from '../../utils/db';
+import { ConfirmModal } from '../../components/Modals';
+import { getQuestions, createQuestion, updateQuestion, deleteQuestion, getClasses } from '../../services/apiService';
 
 const QuestionBank = () => {
     const [questions, setQuestions] = useState([]);
     const [availableSubjects, setAvailableSubjects] = useState([]);
 
     useEffect(() => {
-        setQuestions(getQuestions());
-
-        // Get all unique subjects from all classes
-        const classes = getClasses();
-        const subjects = new Set();
-        classes.forEach(cls => {
-            if (cls.subjects && Array.isArray(cls.subjects)) {
-                cls.subjects.forEach(subject => subjects.add(subject));
-            }
-        });
-        setAvailableSubjects(Array.from(subjects));
+        loadData();
     }, []);
+
+    const loadData = async () => {
+        try {
+            const [questionsRes, classesRes] = await Promise.all([
+                getQuestions(),
+                getClasses()
+            ]);
+
+            setQuestions(questionsRes.data);
+
+            // Get all unique subjects from all classes
+            const classes = classesRes.data;
+            const subjects = new Set();
+            classes.forEach(cls => {
+                if (cls.subject) {
+                    // Split by comma if multiple subjects are stored in string
+                    cls.subject.split(',').forEach(s => subjects.add(s.trim()));
+                }
+            });
+            setAvailableSubjects(Array.from(subjects));
+
+        } catch (error) {
+            console.error("Failed to load question bank data", error);
+        }
+    };
 
     const [searchTerm, setSearchTerm] = useState("");
     const [filterSubject, setFilterSubject] = useState("All");
     const [isModalOpen, setIsModalOpen] = useState(false);
+    const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+    const [questionToDelete, setQuestionToDelete] = useState(null);
     const [editingQuestion, setEditingQuestion] = useState(null);
     const [formData, setFormData] = useState({
         text: '',
@@ -35,18 +53,39 @@ const QuestionBank = () => {
     });
 
     const handleDelete = (id) => {
-        if (window.confirm("Are you sure you want to delete this question?")) {
-            const updatedQuestions = deleteQuestion(id);
-            setQuestions(updatedQuestions);
+        setQuestionToDelete(id);
+        setIsDeleteModalOpen(true);
+    };
+
+    const confirmDelete = async () => {
+        if (questionToDelete) {
+            try {
+                await deleteQuestion(questionToDelete);
+                loadData(); // Refresh list
+                setQuestionToDelete(null);
+                setIsDeleteModalOpen(false);
+            } catch (error) {
+                console.error("Failed to delete question", error);
+                alert("Failed to delete question.");
+            }
         }
     };
 
     const handleEdit = (question) => {
         setEditingQuestion(question);
-        // Ensure options array exists for backward compatibility
+        // Ensure options array exists/is parsed
+        let options = question.options || ['', '', '', ''];
+        if (typeof options === 'string') {
+            try {
+                options = JSON.parse(options);
+            } catch (e) {
+                options = ['', '', '', ''];
+            }
+        }
+
         const questionData = {
             ...question,
-            options: question.options || ['', '', '', ''],
+            options: options,
             correctAnswer: question.correctAnswer !== undefined ? question.correctAnswer : 0
         };
         setFormData(questionData);
@@ -67,7 +106,7 @@ const QuestionBank = () => {
         setIsModalOpen(true);
     };
 
-    const handleSave = (e) => {
+    const handleSave = async (e) => {
         e.preventDefault();
 
         // Validate MCQ has options filled
@@ -79,13 +118,23 @@ const QuestionBank = () => {
             }
         }
 
-        const questionToSave = editingQuestion
-            ? { ...formData, id: editingQuestion.id }
-            : { ...formData, id: Date.now() };
+        const payload = {
+            ...formData,
+            options: formData.options // Backend handles JSON transformation if model sets it, or we send logic
+        };
 
-        const updatedQuestions = saveQuestion(questionToSave);
-        setQuestions(updatedQuestions);
-        setIsModalOpen(false);
+        try {
+            if (editingQuestion) {
+                await updateQuestion(editingQuestion.id, payload);
+            } else {
+                await createQuestion(payload);
+            }
+            loadData();
+            setIsModalOpen(false);
+        } catch (error) {
+            console.error("Failed to save question", error);
+            alert("Failed to save question.");
+        }
     };
 
     const handleOptionChange = (index, value) => {
@@ -154,59 +203,69 @@ const QuestionBank = () => {
             ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                     {filteredQuestions.length > 0 ? (
-                        filteredQuestions.map((q) => (
-                            <div key={q.id} className="card" style={{ padding: '1.5rem', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', transition: 'all 0.2s' }}>
-                                <div style={{ flex: 1 }}>
-                                    <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
-                                        <span style={{ padding: '0.25rem 0.75rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 600, background: '#e3f2fd', color: '#1565c0' }}>
-                                            {q.subject}
-                                        </span>
-                                        <span style={{
-                                            padding: '0.25rem 0.75rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 600, ...((diff) => {
-                                                if (diff === 'Easy') return { background: '#e8f5e9', color: '#2e7d32' };
-                                                if (diff === 'Medium') return { background: '#fff8e1', color: '#f57f17' };
-                                                return { background: '#ffebee', color: '#c62828' };
-                                            })(q.difficulty)
-                                        }}>
-                                            {q.difficulty}
-                                        </span>
-                                        <span style={{ padding: '0.25rem 0.75rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 600, background: '#f5f5f5', color: '#616161' }}>
-                                            {q.marks} Marks
-                                        </span>
-                                        <span style={{ padding: '0.25rem 0.75rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 600, background: '#f3e5f5', color: '#7b1fa2' }}>
-                                            {q.type}
-                                        </span>
-                                    </div>
-                                    <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: '#333', marginBottom: '0.5rem' }}>{q.text}</h3>
-                                    {q.type === 'Multiple Choice' && q.options && (
-                                        <div style={{ marginTop: '0.75rem', fontSize: '0.85rem', color: '#666' }}>
-                                            <strong>Options:</strong> {q.options.join(', ')}
-                                            {q.correctAnswer !== undefined && (
-                                                <span style={{ marginLeft: '1rem', color: '#2e7d32', fontWeight: 600 }}>
-                                                    ✓ Correct: {q.options[q.correctAnswer]}
-                                                </span>
-                                            )}
+                        filteredQuestions.map((q) => {
+                            // Parse options if needed for display
+                            let displayOptions = q.options;
+                            if (typeof displayOptions === 'string') {
+                                try { displayOptions = JSON.parse(displayOptions); } catch (e) { displayOptions = []; }
+                            }
+                            // Default fallback
+                            if (!Array.isArray(displayOptions)) displayOptions = [];
+
+                            return (
+                                <div key={q.id} className="card" style={{ padding: '1.5rem', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', transition: 'all 0.2s' }}>
+                                    <div style={{ flex: 1 }}>
+                                        <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+                                            <span style={{ padding: '0.25rem 0.75rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 600, background: '#e3f2fd', color: '#1565c0' }}>
+                                                {q.subject}
+                                            </span>
+                                            <span style={{
+                                                padding: '0.25rem 0.75rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 600, ...((diff) => {
+                                                    if (diff === 'Easy') return { background: '#e8f5e9', color: '#2e7d32' };
+                                                    if (diff === 'Medium') return { background: '#fff8e1', color: '#f57f17' };
+                                                    return { background: '#ffebee', color: '#c62828' };
+                                                })(q.difficulty)
+                                            }}>
+                                                {q.difficulty}
+                                            </span>
+                                            <span style={{ padding: '0.25rem 0.75rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 600, background: '#f5f5f5', color: '#616161' }}>
+                                                {q.marks} Marks
+                                            </span>
+                                            <span style={{ padding: '0.25rem 0.75rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 600, background: '#f3e5f5', color: '#7b1fa2' }}>
+                                                {q.type}
+                                            </span>
                                         </div>
-                                    )}
+                                        <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: '#333', marginBottom: '0.5rem' }}>{q.text}</h3>
+                                        {q.type === 'Multiple Choice' && displayOptions.length > 0 && (
+                                            <div style={{ marginTop: '0.75rem', fontSize: '0.85rem', color: '#666' }}>
+                                                <strong>Options:</strong> {displayOptions.join(', ')}
+                                                {q.correctAnswer !== undefined && displayOptions[q.correctAnswer] && (
+                                                    <span style={{ marginLeft: '1rem', color: '#2e7d32', fontWeight: 600 }}>
+                                                        ✓ Correct: {displayOptions[q.correctAnswer]}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '0.5rem', marginLeft: '1rem' }}>
+                                        <button
+                                            onClick={() => handleEdit(q)}
+                                            style={{ padding: '0.5rem', borderRadius: '0.5rem', background: '#f5f5f5', color: '#333', cursor: 'pointer' }}
+                                            title="Edit"
+                                        >
+                                            <Edit2 size={18} />
+                                        </button>
+                                        <button
+                                            onClick={() => handleDelete(q.id)}
+                                            style={{ padding: '0.5rem', borderRadius: '0.5rem', background: '#ffebee', color: '#c62828', cursor: 'pointer' }}
+                                            title="Delete"
+                                        >
+                                            <Trash2 size={18} />
+                                        </button>
+                                    </div>
                                 </div>
-                                <div style={{ display: 'flex', gap: '0.5rem', marginLeft: '1rem' }}>
-                                    <button
-                                        onClick={() => handleEdit(q)}
-                                        style={{ padding: '0.5rem', borderRadius: '0.5rem', background: '#f5f5f5', color: '#333', cursor: 'pointer' }}
-                                        title="Edit"
-                                    >
-                                        <Edit2 size={18} />
-                                    </button>
-                                    <button
-                                        onClick={() => handleDelete(q.id)}
-                                        style={{ padding: '0.5rem', borderRadius: '0.5rem', background: '#ffebee', color: '#c62828', cursor: 'pointer' }}
-                                        title="Delete"
-                                    >
-                                        <Trash2 size={18} />
-                                    </button>
-                                </div>
-                            </div>
-                        ))
+                            );
+                        })
                     ) : (
                         <div style={{ padding: '3rem', textAlign: 'center', color: '#888', background: '#f9f9f9', borderRadius: '0.5rem' }}>
                             No questions found matching criteria
@@ -221,7 +280,7 @@ const QuestionBank = () => {
                     <div className="card animate-fade-in" style={{ width: '100%', maxWidth: '600px', position: 'relative', maxHeight: '90vh', overflowY: 'auto' }}>
                         <button
                             onClick={() => setIsModalOpen(false)}
-                            style={{ position: 'absolute', top: '1.5rem', right: '1.5rem', cursor: 'pointer', color: '#757575' }}
+                            style={{ position: 'absolute', top: '1.5rem', right: '1.5rem', cursor: 'pointer', color: '#757575', background: 'none', border: 'none' }}
                         >
                             <X size={20} />
                         </button>
@@ -345,8 +404,21 @@ const QuestionBank = () => {
                             </div>
                         </form>
                     </div>
-                </div>
+                </div >
             )}
+
+            <ConfirmModal
+                isOpen={isDeleteModalOpen}
+                onClose={() => {
+                    setIsDeleteModalOpen(false);
+                    setQuestionToDelete(null);
+                }}
+                onConfirm={confirmDelete}
+                title="Delete Question"
+                message="Are you sure you want to delete this question? This action cannot be undone."
+                type="danger"
+                confirmText="Delete"
+            />
         </div>
     );
 };

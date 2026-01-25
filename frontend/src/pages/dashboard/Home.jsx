@@ -1,39 +1,131 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Users, FileText, CheckSquare, Clock } from 'lucide-react';
 import { motion } from 'framer-motion';
 
-import { getStats, getExams } from '../../utils/db';
+import { getUsers, getExams, getResults, getClasses } from '../../services/apiService';
 
 const DashboardHome = () => {
     const role = localStorage.getItem('userRole') || 'student';
-    const dynStats = getStats(role); // Will return null for student currently
+    // State for stats
+    const [statsData, setStatsData] = useState({
+        totalStudents: 0,
+        totalTeachers: 0,
+        activeExams: 0,
+        pendingApprovals: 0,
+        // Student specific
+        studentUpcomingExams: 0,
+        studentCompletedExams: 0,
+        studentAvgGrade: 'N/A'
+    });
+
+    useEffect(() => {
+        const fetchStats = async () => {
+            try {
+                const userStr = localStorage.getItem("user");
+                const user = userStr ? JSON.parse(userStr) : null;
+                const userId = user?.id;
+
+                if (role === 'student') {
+                    const [resultsRes, examsRes, classesRes] = await Promise.all([
+                        getResults(),
+                        getExams(),
+                        getClasses()
+                    ]);
+
+                    const allResults = resultsRes.data || [];
+                    const allExams = examsRes.data || [];
+                    const allClasses = classesRes.data || [];
+
+                    // 1. Calculate Completed Exams
+                    const myResults = allResults.filter(r => r.studentId === userId);
+                    const completedCount = myResults.length;
+
+                    // 2. Calculate Average Grade
+                    let avgGrade = 'N/A';
+                    const gradedResults = myResults.filter(r => r.status !== 'Pending Grading' && r.totalMarks > 0);
+                    if (gradedResults.length > 0) {
+                        const totalPercentage = gradedResults.reduce((sum, r) => {
+                            return sum + ((r.score / r.totalMarks) * 100);
+                        }, 0);
+                        avgGrade = (totalPercentage / gradedResults.length).toFixed(1) + '%';
+                    } else if (completedCount > 0) {
+                        avgGrade = 'Pending';
+                    }
+
+                    // 3. Calculate Upcoming Active Exams
+                    // Logic from Exam.jsx: Find active exams for enrolled classes
+                    const enrolledClassIds = allClasses
+                        .filter(cls => {
+                            const studentRecord = cls.students?.find(s => s.id === userId);
+                            return studentRecord && (studentRecord.student_classes?.status === 'active' || studentRecord.student_classes?.status === 'approved');
+                        })
+                        .map(cls => cls.id);
+
+                    // Filter exams that are active AND belong to my classes AND I haven't submitted yet
+                    const upcomingExams = allExams.filter(exam => {
+                        const isEnrolled = enrolledClassIds.includes(exam.classId);
+                        const isActive = exam.status === 'Active';
+                        const alreadySubmitted = myResults.some(r => r.examId === exam.id);
+                        return isEnrolled && isActive && !alreadySubmitted;
+                    }).length;
+
+                    setStatsData(prev => ({
+                        ...prev,
+                        studentUpcomingExams: upcomingExams,
+                        studentCompletedExams: completedCount,
+                        studentAvgGrade: avgGrade
+                    }));
+
+                } else {
+                    // Admin/Teacher Metrics
+                    const [usersRes, examsRes] = await Promise.all([
+                        getUsers(),
+                        getExams()
+                    ]);
+                    const users = usersRes.data || [];
+                    const exams = examsRes.data || [];
+
+                    setStatsData({
+                        totalStudents: users.filter(u => u.role === 'student').length,
+                        totalTeachers: users.filter(u => u.role === 'teacher').length,
+                        pendingApprovals: users.filter(u => u.role === 'teacher' && u.status === 'pending').length,
+                        activeExams: exams.filter(e => e.status === 'Active').length,
+                        studentUpcomingExams: 0,
+                        studentCompletedExams: 0,
+                        studentAvgGrade: 'N/A'
+                    });
+                }
+
+            } catch (error) {
+                console.error("Failed to fetch dashboard stats", error);
+            }
+        };
+
+        if (role) {
+            fetchStats();
+        }
+    }, [role]);
+
 
     // Default student stats (can be expanded later with real exam history)
-    const studentStats = dynStats ? [
-        { label: 'Upcoming Exams', value: dynStats.upcomingExams, icon: Clock, color: '#ef6c00' }, // 1 Hardcoded exam exists
-        { label: 'Calculated Grade', value: dynStats.averageGrade, icon: FileText, color: '#1a237e' },
-        { label: 'Exams Completed', value: dynStats.completedExams, icon: CheckSquare, color: '#4caf50' },
-        { label: 'Attendance', value: dynStats.attendance, icon: Users, color: '#0288d1' }
-    ] : [
-        { label: 'Upcoming Exams', value: '1', icon: Clock, color: '#ef6c00' },
-        { label: 'Calculated Grade', value: 'N/A', icon: FileText, color: '#1a237e' },
-        { label: 'Exams Completed', value: '0', icon: CheckSquare, color: '#4caf50' },
-        { label: 'Attendance', value: '100%', icon: Users, color: '#0288d1' }
+    const studentStats = [
+        { label: 'Upcoming Exams', value: statsData.studentUpcomingExams, icon: Clock, color: '#ef6c00' },
+        { label: 'Calculated Grade', value: statsData.studentAvgGrade, icon: FileText, color: '#1a237e' },
+        { label: 'Exams Completed', value: statsData.studentCompletedExams, icon: CheckSquare, color: '#4caf50' }
     ];
 
-    const adminStats = dynStats ? [
-        { label: 'Total Students', value: dynStats.totalStudents, icon: Users, color: '#1a237e' },
-        { label: 'Active Exams', value: dynStats.activeExams, icon: Clock, color: '#ef6c00' },
-        { label: 'Total Teachers', value: dynStats.totalTeachers, icon: FileText, color: '#0288d1' },
-        { label: 'Pending Approvals', value: dynStats.pendingApprovals, icon: CheckSquare, color: '#4caf50' }
-    ] : [];
+    const adminStats = [
+        { label: 'Total Students', value: statsData.totalStudents, icon: Users, color: '#1a237e' },
+        { label: 'Active Exams', value: statsData.activeExams, icon: Clock, color: '#ef6c00' },
+        { label: 'Total Teachers', value: statsData.totalTeachers, icon: FileText, color: '#0288d1' },
+        { label: 'Pending Approvals', value: statsData.pendingApprovals, icon: CheckSquare, color: '#4caf50' }
+    ];
 
     // Filtered stats for teachers
-    const teacherStats = dynStats ? [
-        { label: 'Total Students', value: dynStats.totalStudents, icon: Users, color: '#1a237e' },
-        { label: 'Active Exams', value: dynStats.activeExams, icon: Clock, color: '#ef6c00' },
-        // Teachers don't need to see other teachers or approval status
-    ] : [];
+    const teacherStats = [
+        { label: 'Total Students', value: statsData.totalStudents, icon: Users, color: '#1a237e' },
+        { label: 'Active Exams', value: statsData.activeExams, icon: Clock, color: '#ef6c00' },
+    ];
 
     let stats = studentStats;
     if (role === 'admin') stats = adminStats;
@@ -75,33 +167,10 @@ const DashboardHome = () => {
 
                     {(role === 'student') ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                            {getExams().filter(e => e.status === 'Active').length > 0 ? (
-                                getExams().filter(e => e.status === 'Active').map(exam => (
-                                    <div key={exam.id} style={{
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        padding: '1rem',
-                                        background: '#f8f9fa',
-                                        borderRadius: '0.5rem',
-                                        borderLeft: '4px solid #1a237e'
-                                    }}>
-                                        <div>
-                                            <h4 style={{ margin: 0, fontSize: '1rem', color: '#333' }}>{exam.title}</h4>
-                                            <p style={{ margin: 0, fontSize: '0.85rem', color: '#777' }}>Available Now • {exam.duration}</p>
-                                        </div>
-                                        <span style={{
-                                            padding: '0.25rem 0.75rem',
-                                            borderRadius: '1rem',
-                                            background: '#e3f2fd',
-                                            color: '#1565c0',
-                                            fontSize: '0.85rem',
-                                            fontWeight: 600
-                                        }}>
-                                            Active
-                                        </span>
-                                    </div>
-                                ))
+                            {statsData.activeExams > 0 ? (
+                                <div style={{ padding: '1rem', background: '#e3f2fd', color: '#1565c0', borderRadius: '0.5rem' }}>
+                                    You have active exams available! Check the "Active Exams" section.
+                                </div>
                             ) : (
                                 <div style={{ padding: '2rem', textAlign: 'center', color: '#757575', background: '#f9f9f9', borderRadius: '0.5rem' }}>
                                     <p>No upcoming exams scheduled.</p>

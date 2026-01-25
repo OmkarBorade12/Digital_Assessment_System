@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { BookOpen, UserPlus, CheckCircle, Clock, XCircle, LogOut } from 'lucide-react';
-import { getClasses, enrollInClass, getStudentEnrollments, getStudentClasses } from '../../utils/db';
+import { getClasses, enrollInClass, leaveClass } from '../../services/apiService';
 import { ConfirmModal, Snackbar } from '../../components/Modals';
 import { useModal } from '../../hooks/useModal';
 
@@ -9,7 +9,7 @@ const StudentClasses = () => {
     const [availableClasses, setAvailableClasses] = useState([]);
     const [myClasses, setMyClasses] = useState([]);
     const [myEnrollments, setMyEnrollments] = useState([]);
-    const [activeTab, setActiveTab] = useState('my-classes');
+    const [activeTab, setActiveTab] = useState('available'); // Default to available to show classes immediately
 
     const { confirmState, showConfirm, closeConfirm, snackbarState, showSnackbar, closeSnackbar } = useModal();
 
@@ -17,84 +17,99 @@ const StudentClasses = () => {
         loadData();
     }, []);
 
-    const loadData = () => {
-        const studentId = localStorage.getItem('userId');
-        const studentName = localStorage.getItem('userName');
+    const loadData = async () => {
+        try {
+            const userStr = localStorage.getItem("user");
+            const user = userStr ? JSON.parse(userStr) : null;
+            const userId = user?.id;
 
-        // Get all classes
-        const allClasses = getClasses();
+            const response = await getClasses();
+            const allClasses = response.data;
 
-        // Get student's approved classes
-        const approvedClasses = getStudentClasses(studentId);
-        setMyClasses(approvedClasses);
+            const enrolled = [];
+            const pending = [];
+            const available = [];
 
-        // Get student's enrollments
-        const enrollments = getStudentEnrollments(studentId);
-        setMyEnrollments(enrollments);
+            if (userId) {
+                allClasses.forEach(cls => {
+                    const studentRecord = cls.students?.find(s => s.id === userId);
+                    if (studentRecord) {
+                        // Check status in student_classes join table
+                        const status = studentRecord.student_classes?.status || 'pending';
+                        if (status === 'active' || status === 'approved') {
+                            enrolled.push(cls);
+                        } else if (status === 'pending') {
+                            cls.enrollmentStatus = status;
+                            cls.enrollmentDate = studentRecord.student_classes?.createdAt || new Date();
+                            pending.push(cls);
+                        } else {
+                            // Rejected or inactive
+                            available.push(cls);
+                        }
+                    } else {
+                        available.push(cls);
+                    }
+                });
+            } else {
+                // If no user ID found, just show all as available (or handle error)
+                available.push(...allClasses);
+            }
 
-        // Get available classes (not already enrolled or requested)
-        const enrolledClassIds = enrollments.map(e => e.classId);
-        const joinedClassIds = approvedClasses.map(c => c.id);
-        const available = allClasses.filter(c =>
-            !joinedClassIds.includes(c.id) &&
-            !enrolledClassIds.includes(c.id)
-        );
-        setAvailableClasses(available);
+            setAvailableClasses(available);
+            setMyClasses(enrolled);
+
+            const pendingMapped = pending.map(cls => ({
+                id: cls.id,
+                className: cls.name,
+                enrolledAt: cls.enrollmentDate,
+                status: cls.enrollmentStatus
+            }));
+            setMyEnrollments(pendingMapped);
+
+        } catch (error) {
+            console.error("Failed to load classes", error);
+        }
     };
 
-    const handleEnroll = (classItem) => {
-        const studentId = localStorage.getItem('userId');
-        const studentName = localStorage.getItem('userName');
-
-        enrollInClass(studentId, studentName, classItem.id, classItem.name);
-        loadData();
-        showSnackbar('Enrollment request submitted successfully!', 'success');
+    const handleEnroll = async (classItem) => {
+        try {
+            await enrollInClass(classItem.id);
+            loadData();
+            showSnackbar('Enrollment request submitted successfully!', 'success');
+        } catch (error) {
+            console.error("Enrollment failed", error);
+            showSnackbar('Failed to submit enrollment request.', 'error');
+        }
     };
 
     const handleExitClass = async (classItem) => {
         const confirmed = await showConfirm(
-            `You will need to re-enroll if you want to join again.`,
+            `Are you sure you want to leave "${classItem.name}"? You will need to re-enroll if you want to join again.`,
             {
-                title: `Exit "${classItem.name}"?`,
-                confirmText: 'Exit Class',
+                title: 'Leave Class?',
+                confirmText: 'Leave Class',
                 cancelText: 'Cancel',
                 type: 'danger'
             }
         );
 
-        if (!confirmed) {
-            return;
+        if (!confirmed) return;
+
+        try {
+            await leaveClass(classItem.id);
+            loadData();
+            showSnackbar('Left class successfully', 'success');
+        } catch (error) {
+            console.error("Failed to leave class", error);
+            showSnackbar('Failed to leave class.', 'error');
         }
-
-        const studentId = localStorage.getItem('userId');
-
-        // Remove student from the class
-        const allClasses = getClasses();
-        const classIndex = allClasses.findIndex(c => c.id === classItem.id);
-
-        if (classIndex >= 0) {
-            const updatedClass = { ...allClasses[classIndex] };
-            if (updatedClass.students && Array.isArray(updatedClass.students)) {
-                updatedClass.students = updatedClass.students.filter(id => id !== studentId);
-            }
-
-            allClasses[classIndex] = updatedClass;
-            localStorage.setItem('classes', JSON.stringify(allClasses));
-
-            // Broadcast the change
-            import('../../utils/crossTabSync').then(({ broadcast }) => {
-                broadcast('class-updated', { classData: updatedClass });
-            });
-        }
-
-        loadData();
-        showSnackbar('Successfully exited the class', 'success');
     };
 
     const getStatusBadge = (status) => {
         const styles = {
             pending: { bg: '#fff3e0', color: '#e65100', icon: Clock },
             approved: { bg: '#e8f5e9', color: '#2e7d32', icon: CheckCircle },
+            active: { bg: '#e8f5e9', color: '#2e7d32', icon: CheckCircle },
             rejected: { bg: '#ffebee', color: '#c62828', icon: XCircle }
         };
 
@@ -224,7 +239,7 @@ const StudentClasses = () => {
                                                 Subjects:
                                             </div>
                                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                                                {classItem.subjects && classItem.subjects.map((subject, idx) => (
+                                                {(classItem.subject ? classItem.subject.split(',') : (classItem.subjects || [])).map(s => s.trim()).filter(Boolean).map((subject, idx) => (
                                                     <span
                                                         key={idx}
                                                         style={{
@@ -331,7 +346,7 @@ const StudentClasses = () => {
                                             Subjects:
                                         </div>
                                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                                            {classItem.subjects && classItem.subjects.map((subject, idx) => (
+                                            {(classItem.subject ? classItem.subject.split(',') : (classItem.subjects || [])).map(s => s.trim()).filter(Boolean).map((subject, idx) => (
                                                 <span
                                                     key={idx}
                                                     style={{

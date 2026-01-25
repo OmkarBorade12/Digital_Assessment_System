@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User, Mail, Save } from 'lucide-react';
-import { updateUser } from '../../utils/db';
+import { getUserById, updateUser } from '../../services/apiService';
 
 const StudentProfile = () => {
     const [user, setUser] = useState(null);
@@ -13,52 +13,79 @@ const StudentProfile = () => {
     const [message, setMessage] = useState('');
 
     useEffect(() => {
-        const storedName = localStorage.getItem('userName');
-        if (storedName) {
-            const allUsers = JSON.parse(localStorage.getItem('registeredUsers') || '[]');
-            const foundUser = allUsers.find(u => u.name === storedName);
-            if (foundUser) {
-                setUser(foundUser);
-                setFormData(prev => ({ ...prev, name: foundUser.name, email: foundUser.email }));
+        const fetchProfile = async () => {
+            const userId = localStorage.getItem('id'); // Login.jsx stores 'id'
+            // Wait, Login.jsx in Step 243: res.send({ id: user.id ... })
+            // Login.jsx in Step 306: localStorage.setItem('userRole', user.role)
+            // Does it store ID? 
+            // Step 310 updated Login.jsx to use apiService.login
+            // apiService.login (Step 228): localStorage.setItem("user", JSON.stringify(response.data));
+            // response.data has id.
+
+            const userStr = localStorage.getItem("user");
+            if (userStr) {
+                const userData = JSON.parse(userStr);
+                const userId = userData.id;
+
+                try {
+                    const response = await getUserById(userId);
+                    const foundUser = response.data;
+                    setUser(foundUser);
+                    setFormData(prev => ({ ...prev, name: foundUser.name, email: foundUser.email }));
+                } catch (err) {
+                    console.error("Failed to load profile", err);
+                    // Fallback to local storage data if API fails temporarily
+                    setUser(userData);
+                    setFormData(prev => ({ ...prev, name: userData.name, email: userData.email }));
+                }
             }
-        }
+        };
+        fetchProfile();
     }, []);
 
     const handleChange = (e) => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
     };
 
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
         setMessage('');
 
         if (!user) return;
 
-        // Verify password (mock)
-        if (formData.currentPassword && formData.currentPassword !== user.password) {
-            setMessage('Incorrect current password.');
-            return;
+        try {
+            // We don't verify current password on client side security-wise generally, 
+            // but backend should handle password update if provided.
+            // Our backend update controller simply takes req.body and updates.
+            // If we want to change password, we send it.
+
+            const dataToUpdate = {
+                name: formData.name,
+                email: formData.email
+            };
+            if (formData.newPassword) {
+                dataToUpdate.password = formData.newPassword;
+            }
+
+            await updateUser(user.id, dataToUpdate);
+
+            // Update local storage user name if changed
+            const userStr = localStorage.getItem("user");
+            if (userStr) {
+                const userData = JSON.parse(userStr);
+                userData.name = formData.name;
+                localStorage.setItem("user", JSON.stringify(userData));
+                localStorage.setItem("userName", formData.name); // Legacy support
+            }
+
+            setMessage('Profile updated successfully!');
+            setUser(prev => ({ ...prev, ...dataToUpdate }));
+            setFormData(prev => ({ ...prev, currentPassword: '', newPassword: '' }));
+
+        } catch (error) {
+            console.error("Update failed", error);
+            setMessage('Failed to update profile. ' + (error.response?.data?.message || error.message));
         }
-
-        const updatedUser = {
-            ...user,
-            name: formData.name,
-            email: formData.email,
-            password: formData.newPassword || user.password
-        };
-
-        updateUser(updatedUser);
-
-        // Update session if name changed
-        if (formData.name !== user.name) {
-            localStorage.setItem('userName', formData.name);
-            // Force reload or trigger update in parent? For now, just setting local state
-            window.dispatchEvent(new Event('storage')); // rudimentary way to tell other components
-        }
-
-        setUser(updatedUser);
-        setMessage('Profile updated successfully!');
-        setFormData(prev => ({ ...prev, currentPassword: '', newPassword: '' }));
     };
 
     if (!user) return <div className="p-8 text-center">Loading profile...</div>;

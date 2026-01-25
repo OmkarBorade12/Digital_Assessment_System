@@ -1,28 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, Clock, Users, MoreHorizontal, ArrowRight, Plus, X, Save, Edit } from 'lucide-react';
-import { getExams, saveExam, getQuestions, getTeacherClasses } from '../../utils/db';
-import { useDataSync } from '../../utils/useCrossTabSync';
+import { getExams, createExam, updateExam, getQuestions, getClasses } from '../../services/apiService';
 
 const ActiveExams = () => {
     const [exams, setExams] = useState([]);
     const [availableQuestions, setAvailableQuestions] = useState([]);
     const [teacherClasses, setTeacherClasses] = useState([]);
     const [selectedClassSubjects, setSelectedClassSubjects] = useState([]);
-
-    const refreshData = () => {
-        setExams(getExams());
-        setAvailableQuestions(getQuestions());
-        const teacherId = localStorage.getItem('userId');
-        const classes = getTeacherClasses(teacherId);
-        setTeacherClasses(classes);
-    };
-
-    useEffect(() => {
-        refreshData();
-    }, []);
-
-    // Listen for changes from other tabs
-    useDataSync(refreshData);
 
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [isViewModalOpen, setIsViewModalOpen] = useState(false);
@@ -42,13 +26,53 @@ const ActiveExams = () => {
         questions: []
     });
 
+    useEffect(() => {
+        loadData();
+    }, []);
+
+    const loadData = async () => {
+        try {
+            const [examsRes, questionsRes, classesRes] = await Promise.all([
+                getExams(),
+                getQuestions(),
+                getClasses()
+            ]);
+
+            const allExams = examsRes.data;
+            const allQuestions = questionsRes.data;
+            const allClasses = classesRes.data;
+
+            // Filter classes for current teacher
+            const userStr = localStorage.getItem("user");
+            const user = userStr ? JSON.parse(userStr) : null;
+            const userId = user?.id;
+
+            const myClasses = allClasses.filter(cls =>
+                cls.teachers?.some(t => t.id === userId)
+            );
+
+            // Filter exams created by this teacher (or just show all active ones?)
+            // Usually teacher wants to see exams they created or for their classes.
+            // Let's filter by their classes.
+            const myClassIds = myClasses.map(c => c.id);
+            const myExams = allExams.filter(e => myClassIds.includes(e.classId));
+
+            setExams(myExams);
+            setAvailableQuestions(allQuestions);
+            setTeacherClasses(myClasses);
+        } catch (error) {
+            console.error("Error loading data:", error);
+        }
+    };
+
     // Update duration and total marks when start/end times or questions change
     useEffect(() => {
         if (newExam.startTime && newExam.endTime) {
             const start = new Date(`2000-01-01T${newExam.startTime}`);
             const end = new Date(`2000-01-01T${newExam.endTime}`);
             const diff = (end - start) / 60000; // minutes
-            setNewExam(prev => ({ ...prev, duration: diff > 0 ? `${diff} mins` : '' }));
+            // Store as absolute number for compatibility with backend Integer
+            setNewExam(prev => ({ ...prev, duration: diff > 0 ? diff : 0 }));
         }
     }, [newExam.startTime, newExam.endTime]);
 
@@ -61,7 +85,7 @@ const ActiveExams = () => {
     }, [newExam.questions, availableQuestions]);
 
 
-    const handleCreateExam = (e) => {
+    const handleCreateExam = async (e) => {
         e.preventDefault();
 
         if (!newExam.classId) {
@@ -74,28 +98,37 @@ const ActiveExams = () => {
             return;
         }
 
-        if (isEditMode) {
-            // Update existing exam
-            const examToUpdate = {
-                ...newExam,
-                time: `${newExam.startTime} - ${newExam.endTime}`,
-            };
-            saveExam(examToUpdate);
-            setIsEditMode(false);
-        } else {
-            // Create new exam
-            const examToAdd = {
-                id: Date.now(),
-                ...newExam,
-                time: `${newExam.startTime} - ${newExam.endTime}`,
-                status: 'Scheduled',
-                enrolled: 0
-            };
-            saveExam(examToAdd);
-        }
+        const userStr = localStorage.getItem("user");
+        const user = userStr ? JSON.parse(userStr) : null;
 
-        refreshData();
+        const payload = {
+            ...newExam,
+            duration: newExam.duration || 0, // Ensure numeric
+            time: `${newExam.startTime} - ${newExam.endTime}`, // For frontend display compatibility
+            status: 'Active', // Default to Active for now
+            createdBy: user?.name,
+            enrolled: 0 // Will be updated by enrolled students count if needed
+        };
+
+        try {
+            if (isEditMode) {
+                await updateExam(newExam.id, payload);
+            } else {
+                await createExam(payload);
+            }
+            loadData();
+            handleCloseModal();
+        } catch (error) {
+            console.error("Error saving exam:", error);
+            // alert("Failed to save exam.");
+            // Improve error feedback
+            alert(`Failed to save exam. Status: ${error.response?.status}. ${error.response?.data?.message || ''}`);
+        }
+    };
+
+    const handleCloseModal = () => {
         setIsCreateModalOpen(false);
+        setIsEditMode(false);
         setNewExam({ title: '', course: '', classId: '', className: '', subject: '', date: '', startTime: '', endTime: '', duration: '', totalMarks: 0, questions: [] });
         setSelectedClassSubjects([]);
     };
@@ -117,23 +150,29 @@ const ActiveExams = () => {
     const openEditModal = (exam) => {
         // Pre-fill the form with exam data
         const selectedClass = teacherClasses.find(c => c.id === exam.classId);
-        setSelectedClassSubjects(selectedClass ? selectedClass.subjects : []);
+        setSelectedClassSubjects(selectedClass ? (selectedClass.subject ? selectedClass.subject.split(',') : (selectedClass.subjects || [])) : []);
+
+        // Assuming questions are populated in exam (if includes worked). 
+        // If not, we might need exam.questions to be array of IDs.
+        // Our controller create method assigns questions. But findAll includes question ONJECTS.
+        // So exam.questions is array of objects. We need IDs.
+        const questionIds = exam.questions ? exam.questions.map(q => q.id) : [];
 
         setNewExam({
             id: exam.id,
             title: exam.title,
             course: exam.course || '',
             classId: exam.classId || '',
-            className: exam.className || '',
+            className: selectedClass?.name || '',
             subject: exam.subject || '',
             date: exam.date,
-            startTime: exam.startTime || exam.time?.split(' - ')[0] || '',
-            endTime: exam.endTime || exam.time?.split(' - ')[1] || '',
+            startTime: exam.startTime || (exam.time ? exam.time.split(' - ')[0] : ''),
+            endTime: exam.endTime || (exam.time ? exam.time.split(' - ')[1] : ''),
             duration: exam.duration,
             totalMarks: exam.totalMarks,
-            questions: exam.questions || [],
+            questions: questionIds,
             status: exam.status,
-            enrolled: exam.enrolled
+            enrolled: exam.enrolled || 0
         });
 
         setIsEditMode(true);
@@ -158,8 +197,8 @@ const ActiveExams = () => {
                     <div style={{ background: '#e3f2fd', width: '80px', height: '80px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1.5rem' }}>
                         <Calendar size={40} color="#1565c0" />
                     </div>
-                    <h3 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#1a237e', marginBottom: '0.75rem' }}>No Exams Found</h3>
-                    <p style={{ marginBottom: '2rem', maxWidth: '400px', lineHeight: 1.6 }}>There are currently no active or scheduled exams. Create your first exam to get started with assessments.</p>
+                    <h3 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#1a237e', marginBottom: '0.75rem' }}>No Active Exams</h3>
+                    <p style={{ marginBottom: '2rem', maxWidth: '400px', lineHeight: 1.6 }}>There are currently no active exams for your classes.</p>
                     <button className="btn btn-primary" onClick={() => setIsCreateModalOpen(true)}>
                         <Plus size={20} style={{ marginRight: '0.5rem' }} /> Create First Exam
                     </button>
@@ -179,24 +218,24 @@ const ActiveExams = () => {
                                 }}>
                                     {exam.status}
                                 </span>
-                                <button style={{ color: '#bdbdbd' }}><MoreHorizontal size={20} /></button>
+                                {/* <button style={{ color: '#bdbdbd' }}><MoreHorizontal size={20} /></button> */}
                             </div>
 
                             <h3 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#333', marginBottom: '0.25rem' }}>{exam.title}</h3>
-                            <p style={{ color: '#757575', fontSize: '0.9rem', marginBottom: '1.5rem' }}>{exam.course}</p>
+                            <p style={{ color: '#757575', fontSize: '0.9rem', marginBottom: '1.5rem' }}>{exam.class?.name || 'Class'}</p>
 
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '1.5rem' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: '#616161', fontSize: '0.9rem' }}>
                                     <Calendar size={16} color="#1a237e" />
-                                    <span>{exam.date} • {exam.time}</span>
+                                    <span>{exam.date} • {exam.startTime}</span>
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: '#616161', fontSize: '0.9rem' }}>
                                     <Clock size={16} color="#ffa000" />
-                                    <span>Duration: {exam.duration}</span>
+                                    <span>Duration: {exam.duration} mins</span>
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: '#616161', fontSize: '0.9rem' }}>
                                     <Users size={16} color="#0091ea" />
-                                    <span>{exam.enrolled} Students Enrolled</span>
+                                    <span>Enrolled: {exam.class?.students?.length || 0}</span>
                                 </div>
                             </div>
 
@@ -204,7 +243,7 @@ const ActiveExams = () => {
                                 <span style={{ fontWeight: 600, color: '#333' }}>Total Marks: {exam.totalMarks}</span>
                                 <button
                                     onClick={() => openViewModal(exam)}
-                                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#1a237e', fontWeight: 600, fontSize: '0.9rem', cursor: 'pointer' }}
+                                    style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#1a237e', fontWeight: 600, fontSize: '0.9rem', cursor: 'pointer', background: 'none', border: 'none' }}
                                 >
                                     View Details <ArrowRight size={16} />
                                 </button>
@@ -219,8 +258,8 @@ const ActiveExams = () => {
                 <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
                     <div className="card animate-fade-in" style={{ width: '100%', maxWidth: '700px', position: 'relative', maxHeight: '90vh', overflowY: 'auto' }}>
                         <button
-                            onClick={() => setIsCreateModalOpen(false)}
-                            style={{ position: 'absolute', top: '1.5rem', right: '1.5rem', cursor: 'pointer', color: '#757575' }}
+                            onClick={handleCloseModal}
+                            style={{ position: 'absolute', top: '1.5rem', right: '1.5rem', cursor: 'pointer', color: '#757575', background: 'none', border: 'none' }}
                         >
                             <X size={20} />
                         </button>
@@ -253,10 +292,11 @@ const ActiveExams = () => {
                                             className: selectedClass ? selectedClass.name : '',
                                             subject: '' // Reset subject when class changes
                                         });
-                                        setSelectedClassSubjects(selectedClass ? selectedClass.subjects : []);
+                                        const subjs = selectedClass ? (selectedClass.subject ? selectedClass.subject.split(',') : (selectedClass.subjects || [])) : [];
+                                        setSelectedClassSubjects(subjs);
                                     }}
                                     required
-                                    style={{ padding: '0.75rem', borderRadius: '8px', border: '1px solid #ddd' }}
+                                    style={{ padding: '0.75rem', borderRadius: '8px', border: '1px solid #ddd', width: '100%' }}
                                 >
                                     <option value="">-- Select a Class --</option>
                                     {teacherClasses.map(cls => (
@@ -272,16 +312,13 @@ const ActiveExams = () => {
                                     onChange={(e) => setNewExam({ ...newExam, subject: e.target.value })}
                                     required
                                     disabled={!newExam.classId}
-                                    style={{ padding: '0.75rem', borderRadius: '8px', border: '1px solid #ddd', background: !newExam.classId ? '#f5f5f5' : 'white' }}
+                                    style={{ padding: '0.75rem', borderRadius: '8px', border: '1px solid #ddd', background: !newExam.classId ? '#f5f5f5' : 'white', width: '100%' }}
                                 >
                                     <option value="">-- Select a Subject --</option>
                                     {selectedClassSubjects.map((subject, idx) => (
                                         <option key={idx} value={subject}>{subject}</option>
                                     ))}
                                 </select>
-                                {!newExam.classId && (
-                                    <p style={{ fontSize: '0.85rem', color: '#999', marginTop: '0.25rem' }}>Please select a class first</p>
-                                )}
                             </div>
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem' }}>
                                 <div>
@@ -321,7 +358,7 @@ const ActiveExams = () => {
                                     <input
                                         type="text"
                                         className="input-field"
-                                        value={newExam.duration}
+                                        value={newExam.duration ? `${newExam.duration} mins` : ''}
                                         readOnly
                                         style={{ background: '#f5f5f5' }}
                                         placeholder="Calculated automatically"
@@ -367,12 +404,7 @@ const ActiveExams = () => {
                             <div style={{ marginTop: '1.5rem', display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        setIsCreateModalOpen(false);
-                                        setIsEditMode(false);
-                                        setNewExam({ title: '', course: '', classId: '', className: '', subject: '', date: '', startTime: '', endTime: '', duration: '', totalMarks: 0, questions: [] });
-                                        setSelectedClassSubjects([]);
-                                    }}
+                                    onClick={handleCloseModal}
                                     className="btn"
                                     style={{ background: '#f5f5f5' }}
                                 >
@@ -394,7 +426,7 @@ const ActiveExams = () => {
                     <div className="card animate-fade-in" style={{ width: '100%', maxWidth: '500px', position: 'relative' }}>
                         <button
                             onClick={() => setIsViewModalOpen(false)}
-                            style={{ position: 'absolute', top: '1.5rem', right: '1.5rem', cursor: 'pointer', color: '#757575' }}
+                            style={{ position: 'absolute', top: '1.5rem', right: '1.5rem', cursor: 'pointer', color: '#757575', background: 'none', border: 'none' }}
                         >
                             <X size={20} />
                         </button>
@@ -413,21 +445,21 @@ const ActiveExams = () => {
                                 {selectedExam.status}
                             </span>
                             <h3 style={{ fontSize: '1.5rem', fontWeight: 700, color: '#1a237e', lineHeight: 1.2 }}>{selectedExam.title}</h3>
-                            <p style={{ color: '#757575', fontSize: '1rem' }}>{selectedExam.course}</p>
+                            <p style={{ color: '#757575', fontSize: '1rem' }}>{selectedExam.class?.name || 'Class'}</p>
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem', marginBottom: '2rem' }}>
                             <div>
                                 <p style={{ fontSize: '0.85rem', color: '#999', marginBottom: '0.25rem' }}>Date & Time</p>
-                                <p style={{ fontWeight: 600, color: '#333' }}>{selectedExam.date}<br />{selectedExam.time}</p>
+                                <p style={{ fontWeight: 600, color: '#333' }}>{selectedExam.date}<br />{selectedExam.startTime || selectedExam.time}</p>
                             </div>
                             <div>
                                 <p style={{ fontSize: '0.85rem', color: '#999', marginBottom: '0.25rem' }}>Duration</p>
-                                <p style={{ fontWeight: 600, color: '#333' }}>{selectedExam.duration}</p>
+                                <p style={{ fontWeight: 600, color: '#333' }}>{selectedExam.duration} mins</p>
                             </div>
                             <div>
                                 <p style={{ fontSize: '0.85rem', color: '#999', marginBottom: '0.25rem' }}>Enrolled Students</p>
-                                <p style={{ fontWeight: 600, color: '#333' }}>{selectedExam.enrolled}</p>
+                                <p style={{ fontWeight: 600, color: '#333' }}>{selectedExam.class?.students?.length || 0}</p>
                             </div>
                             <div>
                                 <p style={{ fontSize: '0.85rem', color: '#999', marginBottom: '0.25rem' }}>Total Marks</p>
@@ -436,6 +468,7 @@ const ActiveExams = () => {
                         </div>
 
                         <div style={{ display: 'flex', gap: '1rem' }}>
+                            {/* Edit not fully implemented for deep objects, simplistic for now */}
                             <button
                                 className="btn btn-primary"
                                 style={{ flex: 1 }}

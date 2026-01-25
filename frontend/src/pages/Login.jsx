@@ -4,28 +4,24 @@ import { motion } from 'framer-motion';
 import { ArrowRight, BookOpen, User, Lock } from 'lucide-react';
 import './Login.css';
 
+import { login } from '../services/apiService';
+
 const Login = () => {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
 
-  const handleLogin = (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
-
-    const users = JSON.parse(localStorage.getItem('registeredUsers') || '[]');
-    const user = users.find(u => u.email === email && u.password === password);
-
-    if (user) {
-      if (user.role === 'teacher' && user.status === 'pending') {
-        setError('Your account is pending approval from Admin.');
-      } else {
-        localStorage.setItem('userRole', user.role);
-        localStorage.setItem('userName', user.name);
-        navigate('/dashboard');
-      }
-    } else {
-      setError('Invalid credentials');
+    try {
+      const response = await login(email, password);
+      // apiService login already sets localStorage items
+      // Just navigate based on role if needed, or default
+      navigate('/dashboard');
+    } catch (error) {
+      console.error("Login failed", error);
+      setError(error.response?.data?.message || 'Invalid credentials');
     }
   };
 

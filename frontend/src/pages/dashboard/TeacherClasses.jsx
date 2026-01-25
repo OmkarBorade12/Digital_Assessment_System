@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { BookOpen, Send, CheckCircle, Clock, XCircle, Users, UserMinus, UserCheck, UserX, X } from 'lucide-react';
-import { getClasses, requestClassJoin, getTeacherRequests, getTeacherClasses } from '../../utils/db';
+import { getClasses, joinClassAsTeacher, updateEnrollmentStatus } from '../../services/apiService';
 import { ConfirmModal, Snackbar } from '../../components/Modals';
 import { useModal } from '../../hooks/useModal';
 
@@ -20,54 +20,89 @@ const TeacherClasses = () => {
         loadData();
     }, []);
 
-    const loadData = () => {
-        const teacherId = localStorage.getItem('userId');
-        const teacherName = localStorage.getItem('userName');
+    const loadData = async () => {
+        try {
+            const userStr = localStorage.getItem("user");
+            const user = userStr ? JSON.parse(userStr) : null;
+            const teacherId = user?.id;
 
-        // Get all classes
-        const allClasses = getClasses();
+            const response = await getClasses();
+            const allClasses = response.data;
 
-        // Get teacher's approved classes
-        const approvedClasses = getTeacherClasses(teacherId);
-        setMyClasses(approvedClasses);
+            const joined = [];
+            const requests = [];
+            const available = [];
 
-        // Get teacher's requests
-        const requests = getTeacherRequests(teacherId);
-        setMyRequests(requests);
+            if (teacherId) {
+                allClasses.forEach(c => {
+                    const teacherRecord = c.teachers?.find(t => t.id === teacherId);
+                    if (teacherRecord) {
+                        // Check status in teacher_classes join table if available
+                        const status = teacherRecord.teacher_classes?.status || 'pending'; // safely default if already in list
 
-        // Get available classes (not already joined or requested)
-        const requestedClassIds = requests.map(r => r.classId);
-        const joinedClassIds = approvedClasses.map(c => c.id);
-        const available = allClasses.filter(c =>
-            !joinedClassIds.includes(c.id) &&
-            !requestedClassIds.includes(c.id)
-        );
-        setAvailableClasses(available);
+                        if (status === 'active' || status === 'approved') {
+                            joined.push(c);
+                        } else if (status === 'pending') {
+                            requests.push({
+                                id: c.id,
+                                className: c.name,
+                                requestedAt: teacherRecord.teacher_classes?.createdAt || new Date(),
+                                status: status
+                            });
+                        } else {
+                            available.push(c);
+                        }
+                    } else {
+                        available.push(c);
+                    }
+                });
+            } else {
+                available.push(...allClasses);
+            }
+
+            setMyClasses(joined);
+            setMyRequests(requests);
+            setAvailableClasses(available);
+
+            // Refresher logic for selected class modal if open
+            if (selectedClass) {
+                const refreshedClass = allClasses.find(c => c.id === selectedClass.id);
+                if (refreshedClass && refreshedClass.students) {
+                    // Update the student list for the modal
+                    // Filter out rejected? Maybe show all but with status.
+                    const studentsWithStatus = refreshedClass.students.map(s => ({
+                        ...s,
+                        status: s.student_classes?.status || 'pending'
+                    }));
+                    setClassStudents(studentsWithStatus);
+                }
+            }
+
+        } catch (error) {
+            console.error("Failed to load classes", error);
+        }
     };
 
-    const handleRequestJoin = (classItem) => {
-        const teacherId = localStorage.getItem('userId');
-        const teacherName = localStorage.getItem('userName');
-
-        requestClassJoin(teacherId, teacherName, classItem.id, classItem.name);
-        loadData();
-        showSnackbar('Join request submitted successfully!', 'success');
+    const handleRequestJoin = async (classItem) => {
+        try {
+            await joinClassAsTeacher(classItem.id);
+            loadData();
+            showSnackbar('Join request submitted successfully!', 'success');
+        } catch (error) {
+            console.error("Failed to join class", error);
+            showSnackbar('Failed to submit join request.', 'error');
+        }
     };
 
     const openManageStudents = (classItem) => {
         setSelectedClass(classItem);
+        // Map students and their enrollment status
+        const students = classItem.students ? classItem.students.map(s => ({
+            ...s,
+            status: s.student_classes?.status || 'pending'
+        })) : [];
 
-        // Get all registered users
-        const allUsers = JSON.parse(localStorage.getItem('registeredUsers') || '[]');
-
-        // Filter students who are in this class
-        const studentsInClass = allUsers.filter(user =>
-            user.role === 'student' &&
-            classItem.students &&
-            classItem.students.includes(user.id)
-        );
-
-        setClassStudents(studentsInClass);
+        setClassStudents(students);
         setIsManageModalOpen(true);
     };
 
@@ -84,30 +119,15 @@ const TeacherClasses = () => {
 
         if (!confirmed) return;
 
-        // Remove student from class
-        const allClasses = getClasses();
-        const classIndex = allClasses.findIndex(c => c.id === selectedClass.id);
-
-        if (classIndex >= 0) {
-            const updatedClass = { ...allClasses[classIndex] };
-            if (updatedClass.students && Array.isArray(updatedClass.students)) {
-                updatedClass.students = updatedClass.students.filter(id => id !== student.id);
-            }
-
-            allClasses[classIndex] = updatedClass;
-            localStorage.setItem('classes', JSON.stringify(allClasses));
-
-            // Broadcast the change
-            import('../../utils/crossTabSync').then(({ broadcast }) => {
-                broadcast('class-updated', { classData: updatedClass });
-            });
+        try {
+            // Update status to rejected or deleted
+            await updateEnrollmentStatus(selectedClass.id, student.id, 'rejected');
+            loadData();
+            showSnackbar('Student removed from class', 'success');
+        } catch (error) {
+            console.error("Failed to remove student", error);
+            showSnackbar('Failed to remove student.', 'error');
         }
-
-        // Update local state
-        setClassStudents(classStudents.filter(s => s.id !== student.id));
-        setSelectedClass({ ...selectedClass, students: selectedClass.students.filter(id => id !== student.id) });
-        loadData();
-        showSnackbar('Student removed from class', 'success');
     };
 
     const handleToggleStudentStatus = async (student) => {
@@ -115,7 +135,7 @@ const TeacherClasses = () => {
         const action = newStatus === 'active' ? 'activate' : 'deactivate';
 
         const confirmed = await showConfirm(
-            `This will ${action} ${student.name}'s account. ${newStatus === 'inactive' ? 'They will not be able to access the platform.' : 'They will regain access to the platform.'}`,
+            `This will ${action} ${student.name} in this class.`,
             {
                 title: `${action.charAt(0).toUpperCase() + action.slice(1)} Student?`,
                 confirmText: action.charAt(0).toUpperCase() + action.slice(1),
@@ -126,32 +146,22 @@ const TeacherClasses = () => {
 
         if (!confirmed) return;
 
-        // Update student status
-        const allUsers = JSON.parse(localStorage.getItem('registeredUsers') || '[]');
-        const userIndex = allUsers.findIndex(u => u.id === student.id);
-
-        if (userIndex >= 0) {
-            allUsers[userIndex].status = newStatus;
-            localStorage.setItem('registeredUsers', JSON.stringify(allUsers));
-
-            // Broadcast the change
-            import('../../utils/crossTabSync').then(({ broadcast }) => {
-                broadcast('user-updated', { user: allUsers[userIndex] });
-            });
+        try {
+            await updateEnrollmentStatus(selectedClass.id, student.id, newStatus);
+            loadData();
+            showSnackbar(`Student ${action}d successfully`, 'success');
+        } catch (error) {
+            console.error("Failed to update status", error);
+            showSnackbar('Failed to update student status.', 'error');
         }
-
-        // Update local state
-        setClassStudents(classStudents.map(s =>
-            s.id === student.id ? { ...s, status: newStatus } : s
-        ));
-
-        showSnackbar(`Student ${action}d successfully`, 'success');
     };
 
     const getStatusBadge = (status) => {
         const styles = {
             pending: { bg: '#fff3e0', color: '#e65100', icon: Clock },
             approved: { bg: '#e8f5e9', color: '#2e7d32', icon: CheckCircle },
+            active: { bg: '#e8f5e9', color: '#2e7d32', icon: CheckCircle },
+            inactive: { bg: '#ffebee', color: '#c62828', icon: XCircle },
             rejected: { bg: '#ffebee', color: '#c62828', icon: XCircle }
         };
 
@@ -281,7 +291,7 @@ const TeacherClasses = () => {
                                                 Subjects:
                                             </div>
                                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                                                {classItem.subjects && classItem.subjects.map((subject, idx) => (
+                                                {(classItem.subject ? classItem.subject.split(',') : (classItem.subjects || [])).map(s => s.trim()).filter(Boolean).map((subject, idx) => (
                                                     <span
                                                         key={idx}
                                                         style={{
@@ -382,7 +392,7 @@ const TeacherClasses = () => {
                                             Subjects:
                                         </div>
                                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                                            {classItem.subjects && classItem.subjects.map((subject, idx) => (
+                                            {(classItem.subject ? classItem.subject.split(',') : (classItem.subjects || [])).map(s => s.trim()).filter(Boolean).map((subject, idx) => (
                                                 <span
                                                     key={idx}
                                                     style={{
@@ -544,7 +554,7 @@ const TeacherClasses = () => {
                                 <div style={{ width: '1px', background: '#90caf9' }}></div>
                                 <div style={{ textAlign: 'center' }}>
                                     <div style={{ fontSize: '2rem', fontWeight: 'bold', color: '#2e7d32' }}>
-                                        {classStudents.filter(s => s.status === 'active').length}
+                                        {classStudents.filter(s => s.status === 'active' || s.status === 'approved').length}
                                     </div>
                                     <div style={{ fontSize: '0.85rem', color: '#388e3c', fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                                         Active
@@ -553,10 +563,10 @@ const TeacherClasses = () => {
                                 <div style={{ width: '1px', background: '#90caf9' }}></div>
                                 <div style={{ textAlign: 'center' }}>
                                     <div style={{ fontSize: '2rem', fontWeight: 'bold', color: '#c62828' }}>
-                                        {classStudents.filter(s => s.status === 'inactive').length}
+                                        {classStudents.filter(s => s.status === 'inactive' || s.status === 'pending').length}
                                     </div>
                                     <div style={{ fontSize: '0.85rem', color: '#d32f2f', fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                                        Inactive
+                                        Inactive/Pending
                                     </div>
                                 </div>
                             </div>
@@ -617,34 +627,56 @@ const TeacherClasses = () => {
                                                         alignItems: 'center',
                                                         gap: '0.5rem',
                                                         padding: '0.25rem 0.75rem',
-                                                        background: student.status === 'active' ? '#e8f5e9' : '#ffebee',
-                                                        color: student.status === 'active' ? '#2e7d32' : '#c62828',
+                                                        background: (student.status === 'active' || student.status === 'approved') ? '#e8f5e9' : '#ffebee',
+                                                        color: (student.status === 'active' || student.status === 'approved') ? '#2e7d32' : '#c62828',
                                                         borderRadius: '12px',
                                                         fontSize: '0.85rem',
                                                         fontWeight: '500'
                                                     }}>
-                                                        {student.status === 'active' ? <CheckCircle size={14} /> : <XCircle size={14} />}
-                                                        {student.status === 'active' ? 'Active' : 'Inactive'}
+                                                        {(student.status === 'active' || student.status === 'approved') ? <CheckCircle size={14} /> : <Clock size={14} />}
+                                                        {student.status.charAt(0).toUpperCase() + student.status.slice(1)}
                                                     </span>
                                                 </td>
                                                 <td style={{ padding: '1rem', textAlign: 'right' }}>
                                                     <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
-                                                        <button
-                                                            onClick={() => handleToggleStudentStatus(student)}
-                                                            className="btn"
-                                                            style={{
-                                                                background: student.status === 'active' ? '#ff9800' : '#4caf50',
-                                                                color: 'white',
-                                                                fontSize: '0.85rem',
-                                                                padding: '0.5rem 0.75rem',
-                                                                display: 'flex',
-                                                                alignItems: 'center',
-                                                                gap: '0.5rem'
-                                                            }}
-                                                        >
-                                                            {student.status === 'active' ? <UserX size={16} /> : <UserCheck size={16} />}
-                                                            {student.status === 'active' ? 'Deactivate' : 'Activate'}
-                                                        </button>
+                                                        {student.status === 'pending' && (
+                                                            <button
+                                                                onClick={() => handleToggleStudentStatus(student)}
+                                                                className="btn"
+                                                                style={{
+                                                                    background: '#4caf50',
+                                                                    color: 'white',
+                                                                    fontSize: '0.85rem',
+                                                                    padding: '0.5rem 0.75rem',
+                                                                    display: 'flex',
+                                                                    alignItems: 'center',
+                                                                    gap: '0.5rem',
+                                                                    border: 'none', borderRadius: '6px'
+                                                                }}
+                                                            >
+                                                                <UserCheck size={16} />
+                                                                Approve
+                                                            </button>
+                                                        )}
+                                                        {student.status !== 'pending' && (
+                                                            <button
+                                                                onClick={() => handleToggleStudentStatus(student)}
+                                                                className="btn"
+                                                                style={{
+                                                                    background: (student.status === 'active' || student.status === 'approved') ? '#ff9800' : '#4caf50',
+                                                                    color: 'white',
+                                                                    fontSize: '0.85rem',
+                                                                    padding: '0.5rem 0.75rem',
+                                                                    display: 'flex',
+                                                                    alignItems: 'center',
+                                                                    gap: '0.5rem',
+                                                                    border: 'none', borderRadius: '6px'
+                                                                }}
+                                                            >
+                                                                {(student.status === 'active' || student.status === 'approved') ? <UserX size={16} /> : <UserCheck size={16} />}
+                                                                {(student.status === 'active' || student.status === 'approved') ? 'Deactivate' : 'Activate'}
+                                                            </button>
+                                                        )}
                                                         <button
                                                             onClick={() => handleRemoveStudent(student)}
                                                             className="btn"
@@ -655,7 +687,8 @@ const TeacherClasses = () => {
                                                                 padding: '0.5rem 0.75rem',
                                                                 display: 'flex',
                                                                 alignItems: 'center',
-                                                                gap: '0.5rem'
+                                                                gap: '0.5rem',
+                                                                border: 'none', borderRadius: '6px'
                                                             }}
                                                         >
                                                             <UserMinus size={16} />

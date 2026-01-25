@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Plus, Edit2, Trash2, BookOpen, Users, X } from 'lucide-react';
-import { getClasses, saveClass, deleteClass } from '../../utils/db';
+import { getClasses, createClass, updateClass, deleteClass } from '../../services/apiService';
 
 const ClassManagement = () => {
     const [classes, setClasses] = useState([]);
     const [showModal, setShowModal] = useState(false);
+    const [showDeleteModal, setShowDeleteModal] = useState(false);
+    const [classToDelete, setClassToDelete] = useState(null);
     const [editingClass, setEditingClass] = useState(null);
     const [formData, setFormData] = useState({
         name: '',
@@ -17,12 +19,21 @@ const ClassManagement = () => {
         loadClasses();
     }, []);
 
-    const loadClasses = () => {
-        const allClasses = getClasses();
-        setClasses(allClasses);
+    const loadClasses = async () => {
+        try {
+            const response = await getClasses();
+            // Transform data if subjects come as comma-separated string
+            const transformed = response.data.map(c => ({
+                ...c,
+                subjects: c.subject ? c.subject.split(',').map(s => s.trim()) : []
+            }));
+            setClasses(transformed);
+        } catch (error) {
+            console.error("Failed to load classes", error);
+        }
     };
 
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
 
         // Filter out empty subjects
@@ -33,19 +44,29 @@ const ClassManagement = () => {
             return;
         }
 
-        const classData = {
-            id: editingClass ? editingClass.id : `class-${Date.now()}`,
-            name: formData.name,
-            description: formData.description,
-            subjects: validSubjects,
-            teachers: editingClass ? editingClass.teachers : [],
-            students: editingClass ? editingClass.students : [],
-            createdAt: editingClass ? editingClass.createdAt : new Date().toISOString()
-        };
+        const subjectsString = validSubjects.join(', ');
 
-        saveClass(classData);
-        loadClasses();
-        resetForm();
+        try {
+            if (editingClass) {
+                await updateClass(editingClass.id, {
+                    name: formData.name,
+                    description: formData.description,
+                    subject: subjectsString
+                });
+            } else {
+                await createClass(
+                    formData.name,
+                    subjectsString,
+                    '', // Section is optional/not in form currently
+                    formData.description
+                );
+            }
+            loadClasses();
+            resetForm();
+        } catch (error) {
+            console.error("Failed to save class", error);
+            alert("Failed to save class");
+        }
     };
 
     const handleEdit = (classItem) => {
@@ -53,15 +74,27 @@ const ClassManagement = () => {
         setFormData({
             name: classItem.name,
             description: classItem.description,
-            subjects: classItem.subjects || ['']
+            subjects: classItem.subjects && classItem.subjects.length > 0 ? classItem.subjects : ['']
         });
         setShowModal(true);
     };
 
     const handleDelete = (classId) => {
-        if (window.confirm('Are you sure you want to delete this class?')) {
-            deleteClass(classId);
-            loadClasses();
+        setClassToDelete(classId);
+        setShowDeleteModal(true);
+    };
+
+    const confirmDelete = async () => {
+        if (classToDelete) {
+            try {
+                await deleteClass(classToDelete);
+                loadClasses();
+                setShowDeleteModal(false);
+                setClassToDelete(null);
+            } catch (error) {
+                console.error("Failed to delete class", error);
+                alert("Failed to delete class");
+            }
         }
     };
 
@@ -456,6 +489,91 @@ const ClassManagement = () => {
                                     </button>
                                 </div>
                             </form>
+                        </motion.div>
+                    </motion.div>
+                )}
+
+                {showDeleteModal && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        style={{
+                            position: 'fixed',
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            background: 'rgba(0, 0, 0, 0.5)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            zIndex: 1000,
+                            padding: '1rem'
+                        }}
+                        onClick={() => setShowDeleteModal(false)}
+                    >
+                        <motion.div
+                            initial={{ scale: 0.9, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            exit={{ scale: 0.9, opacity: 0 }}
+                            onClick={(e) => e.stopPropagation()}
+                            style={{
+                                background: 'white',
+                                borderRadius: '12px',
+                                padding: '2rem',
+                                maxWidth: '400px',
+                                width: '100%',
+                                textAlign: 'center',
+                                boxShadow: '0 4px 20px rgba(0,0,0,0.1)'
+                            }}
+                        >
+                            <div style={{ marginBottom: '1rem', color: '#d32f2f', background: '#ffebee', width: '80px', height: '80px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.5rem' }}>
+                                <Trash2 size={40} />
+                            </div>
+                            <h3 style={{ color: '#1a237e', marginBottom: '0.5rem', marginTop: 0 }}>Delete Class?</h3>
+                            <p style={{ color: '#666', marginBottom: '2rem', lineHeight: 1.5 }}>
+                                Are you sure you want to delete this class?<br />This action cannot be undone.
+                            </p>
+                            <div style={{ display: 'flex', gap: '1rem' }}>
+                                <motion.button
+                                    whileHover={{ scale: 1.02 }}
+                                    whileTap={{ scale: 0.98 }}
+                                    onClick={() => setShowDeleteModal(false)}
+                                    style={{
+                                        flex: 1,
+                                        padding: '0.75rem',
+                                        border: '1px solid #ddd',
+                                        background: 'white',
+                                        color: '#333',
+                                        borderRadius: '8px',
+                                        cursor: 'pointer',
+                                        fontWeight: '600',
+                                        fontSize: '1rem'
+                                    }}
+                                >
+                                    Cancel
+                                </motion.button>
+                                <motion.button
+                                    whileHover={{ scale: 1.02 }}
+                                    whileTap={{ scale: 0.98 }}
+                                    onClick={confirmDelete}
+                                    style={{
+                                        flex: 1,
+                                        padding: '0.75rem',
+                                        border: 'none',
+                                        background: '#d32f2f',
+                                        color: 'white',
+                                        borderRadius: '8px',
+                                        cursor: 'pointer',
+                                        fontWeight: '600',
+                                        fontSize: '1rem',
+                                        boxShadow: '0 4px 6px rgba(211, 47, 47, 0.2)'
+                                    }}
+                                >
+                                    Delete Class
+                                </motion.button>
+                            </div>
                         </motion.div>
                     </motion.div>
                 )}
